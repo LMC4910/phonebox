@@ -1,0 +1,95 @@
+using PhoneBox.Agent;
+using Xunit;
+
+public sealed class StreamTimelineTests
+{
+    private const string Src = "Chrome._crx_app";
+
+    // A session timeline as Apple Music in Chrome reports it (measured): the position is a clock that keeps counting
+    // across tracks; the length is that clock as of the last update plus about 281 s, and is updated every ten seconds.
+    private static (long Pos, long Dur) Poll(StreamTimeline t, string track, long sessionMs, long clock0 = 2_000_000)
+    {
+        var pos = clock0 + sessionMs;
+        var dur = clock0 + sessionMs / 10_000 * 10_000 + 281_000;
+        return t.Apply(Src, track, pos, dur, true);
+    }
+
+    [Fact]
+    public void ANormalTimelineIsPassedThrough()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 400; s++)
+            Assert.Equal((s * 1000L, 200_000L), t.Apply(Src, "a|b|c", s * 1000L, 200_000, true));
+        Assert.Equal(0, t.Base);
+    }
+
+    [Fact]
+    public void ASessionTimelineIsReportedFromTheStartOfTheTrack()
+    {
+        var t = new StreamTimeline();
+        (long Pos, long Dur) last = default;
+        for (var s = 0; s <= 100_000; s += 1000) last = Poll(t, "begged", s);
+        Assert.Equal((100_000L, 0L), last);
+        Assert.Equal(2_000_000, t.Base);
+    }
+
+    [Fact]
+    public void TheNextTrackStartsFromZeroAgain()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s < 194_000; s += 1000) Poll(t, "less", s);
+        Assert.Equal((0L, 0L), Poll(t, "expectations", 194_000));
+        Assert.Equal((12_000L, 0L), Poll(t, "expectations", 206_000));
+        Assert.Equal(2_194_000, t.Base);
+    }
+
+    [Fact]
+    public void ATimelineThatStopsUpdatingForAWhileStaysASessionTimeline()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 60_000; s += 1000) Poll(t, "a", s);
+        // the player sends no update for 95 s: the position goes on, the length stands still
+        var frozen = 2_000_000 + 60_000 / 10_000 * 10_000 + 281_000;
+        (long Pos, long Dur) last = default;
+        for (var s = 61_000; s <= 155_000; s += 1000)
+            last = t.Apply(Src, "a", 2_000_000 + s, frozen, true);
+        Assert.Equal((155_000L, 0L), last);
+    }
+
+    [Fact]
+    public void BeforeItIsRecognisedTheValuesAreTheirOwn()
+    {
+        var t = new StreamTimeline();
+        var first = Poll(t, "a", 0);
+        Assert.Equal((2_000_000L, 2_281_000L), first);
+        Assert.Equal((2_010_000L, 2_291_000L), Poll(t, "a", 10_000));
+    }
+
+    [Fact]
+    public void APausedTrackIsNotJudged()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000)
+            Assert.Equal((2_000_000L, 2_281_000L), t.Apply(Src, "a", 2_000_000, 2_281_000, false));
+        Assert.Equal(0, t.Base);
+    }
+
+    [Fact]
+    public void ASeekBackKeepsATrackOnItsOwnTimeline()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000) t.Apply(Src, "a", s, 200_000, true);
+        Assert.Equal((20_000L, 200_000L), t.Apply(Src, "a", 20_000, 200_000, true));
+        Assert.Equal(0, t.Base);
+    }
+
+    [Fact]
+    public void AChangeOfPlayerStartsOver()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000) Poll(t, "a", s);
+        Assert.NotEqual(0, t.Base);
+        Assert.Equal((5_000L, 200_000L), t.Apply("Other", "x", 5_000, 200_000, true));
+        Assert.Equal(0, t.Base);
+    }
+}
