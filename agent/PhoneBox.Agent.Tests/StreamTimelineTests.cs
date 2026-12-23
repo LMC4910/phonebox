@@ -84,6 +84,74 @@ public sealed class StreamTimelineTests
     }
 
     [Fact]
+    public void ThePositionIsKnownOnceATracksStartWasSeen()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000) Poll(t, "begged", s);
+        Assert.False(t.PositionKnown); // it was playing already: nobody knows since when
+        Poll(t, "less", 101_000);
+        Assert.True(t.PositionKnown);
+    }
+
+    [Fact]
+    public void ANormalTimelineNeedsNoWordOnItsPosition()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000) t.Apply(Src, "a", s, 200_000, true);
+        for (var s = 0; s <= 100_000; s += 1000) t.Apply(Src, "b", s, 180_000, true);
+        Assert.False(t.PositionKnown);
+    }
+
+    [Fact]
+    public void AnotherPageOfTheSameBrowserHasItsOwnTimeline()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000) Poll(t, "a", s);
+        Assert.NotEqual(0, t.Base);
+        Assert.Equal((3_000L, 240_000L), t.Apply(Src, "a video", 3_000, 240_000, true));
+        Assert.Equal(0, t.Base);
+    }
+
+    [Fact]
+    public void APauseInASessionKeepsTheTracksPosition()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 60_000; s += 1000) Poll(t, "a", s);
+        for (var s = 0; s <= 300_000; s += 1000)
+            Assert.Equal((60_000L, 0L), t.Apply(Src, "a", 2_060_000, 2_341_000, false));
+        Assert.Equal((61_000L, 0L), Poll(t, "a", 61_000));
+    }
+
+    [Fact]
+    public void AVideoThatIsFollowedByALiveStreamIsNoticed()
+    {
+        var t = new StreamTimeline();
+        for (var s = 0; s <= 100_000; s += 1000)
+            Assert.Equal((s, 200_000L), t.Apply(Src, "video", s, 200_000, true));
+        (long Pos, long Dur) last = default;
+        for (var s = 0; s <= 60_000; s += 1000) last = Poll(t, "live", s);
+        Assert.Equal((60_000L, 0L), last);
+    }
+
+    [Fact]
+    public void EveryPlayerHasItsOwnTimeline()
+    {
+        var all = new StreamTimelines();
+        StreamTimelines.Reading music = default, video = default;
+        for (var s = 0; s <= 100_000; s += 1000)
+        {
+            music = all.Read(Src, s < 50_000 ? "a" : "b", "x", 2_000_000 + s, 2_281_000 + s / 10_000 * 10_000, true);
+            if (s == 49_000) Assert.Equal(new(0, 0, false), music); // nobody saw where "a" began
+            video = all.Read("Other", "v", "y", s, 200_000, true);
+        }
+        Assert.Equal(new(50_000, 0, true), music);
+        Assert.Equal(new(100_000, 200_000, false), video);
+        Assert.Equal(2_050_000, all.StartOf(Src));
+        Assert.Equal(0, all.StartOf("Other"));
+        Assert.Equal(0, all.StartOf("never seen"));
+    }
+
+    [Fact]
     public void AChangeOfPlayerStartsOver()
     {
         var t = new StreamTimeline();

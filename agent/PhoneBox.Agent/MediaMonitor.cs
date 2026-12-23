@@ -8,7 +8,6 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
     private GlobalSystemMediaTransportControlsSessionManager? _mgr;
     private volatile MediaSnapshot? _snap;
     private readonly MediaArtworkCache _art = new();
-    private readonly StreamTimeline _stream = new();
     private readonly SemaphoreSlim _pollGate = new(1, 1);
     private readonly object _selectGate = new();
     private GlobalSystemMediaTransportControlsSession? _observed;
@@ -159,7 +158,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
             : 0;
         var durMs = (long)Math.Max(0, (tl.EndTime - tl.StartTime).TotalMilliseconds);
         var posMs = MediaTimeline.AdvancePositionMs((long)tl.Position.TotalMilliseconds, elapsedMs, playing, rate, durMs);
-        (posMs, durMs) = _stream.Apply(s.SourceAppUserModelId, $"{props.Title}|{props.Artist}|{props.AlbumTitle}", posMs, durMs, playing);
+        var timeline = StreamTimelines.Shared.Read(s.SourceAppUserModelId, props.Title, props.Artist, posMs, durMs, playing);
 
         _control = s; // the session Control/PauseAsync use is published with the snapshot that describes it
         _snap = new MediaSnapshot(
@@ -168,12 +167,13 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
             Artist: props.Artist ?? "",
             Album: props.AlbumTitle ?? "",
             Playing: playing,
-            PosMs: posMs,
-            DurMs: durMs,
+            PosMs: timeline.PosMs,
+            DurMs: timeline.DurMs,
             ArtId: Art is null ? 0 : _art.Id,
             CanSeek: pb.Controls.IsPlaybackPositionEnabled,
             PlaybackRate: rate)
         {
+            PosKnown = timeline.PositionKnown,
             SampledAt = sampledAt, SourceId = s.SourceAppUserModelId,
             Players = players.Count, PlayerIndex = Math.Max(0, players.FindIndex(x => x.SourceAppUserModelId == s.SourceAppUserModelId)),
         };
@@ -193,7 +193,7 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
             "playpause" => await s.TryTogglePlayPauseAsync(),
             "next" => await s.TrySkipNextAsync(),
             "prev" => await s.TrySkipPreviousAsync(),
-            "seek" when ms is { } m => await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(m + _stream.Base).Ticks),
+            "seek" when ms is { } m => await s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(m + StreamTimelines.Shared.StartOf(s.SourceAppUserModelId)).Ticks),
             _ => false,
         };
         try { await Poll(); } catch { }
